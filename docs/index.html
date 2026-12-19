@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Handle page faults in Ruby | userfaultfd</title>
+  <meta name="description" content="Ruby bindings for Linux userfaultfd with GVL-safe page fault handling.">
+  <link rel="icon" href="./gem.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+<header>
+  <nav aria-label="Project">
+    <a class="brand" href="./"><img src="./gem.svg" width="36" height="36" alt="">userfaultfd</a>
+    <a href="./reference/">Reference Guide</a><a href="https://github.com/ydah/userfaultfd">GitHub <span aria-hidden="true">↗</span></a>
+  </nav>
+</header>
+<main>
+  <div class="intro">
+    <h1>Handle page faults in Ruby</h1>
+    <p>Ruby bindings for Linux userfaultfd with GVL-safe page fault handling.</p>
+    <div class="actions">
+      <a class="primary" href="#start">Get started <span aria-hidden="true">→</span></a>
+      <a href="./reference/">Reference Guide</a>
+    </div>
+  </div>
+  <div class="start" id="start">
+    <section>
+      <h2>Quick start</h2>
+      <p>Install from RubyGems with Ruby ≥ 3.2.0.</p>
+      <pre><code>gem install userfaultfd</code></pre>
+      <a href="https://github.com/ydah/userfaultfd#installation">Installation on GitHub</a>
+      <a href="https://rubygems.org/gems/userfaultfd">Releases on RubyGems</a>
+    </section>
+    <section class="example">
+      <h2>Example <small>Ruby</small></h2>
+      <pre tabindex="0"><code>require "userfaultfd"
+
+region = UserfaultFD::Region.new(size: 64 * 1024 * 1024)
+uffd = UserfaultFD.new(features: [])
+uffd.register(region, mode: :missing)
+handler = uffd.start_handler(mode: :zero_fill)
+
+data = region.read(0, region.size)
+raise "not zero" unless data == "\0".b * region.size
+
+handler.stop
+uffd.close
+region.unmap</code></pre>
+      <a href="https://github.com/ydah/userfaultfd#quick-start">View example on main <span aria-hidden="true">↗</span></a>
+    </section>
+  </div>
+</main>
+<footer>
+  <a href="https://rubygems.org/gems/userfaultfd">RubyGems</a>
+  <a href="https://github.com/ydah/userfaultfd#readme">README</a>
+  <a href="https://github.com/ydah/userfaultfd/issues">Issues</a>
+</footer>
+</body>
+</html>

@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Reference Guide | userfaultfd</title>
+  <meta name="description" content="Ruby bindings for Linux userfaultfd with GVL-safe page fault handling.">
+  <link rel="icon" href="../gem.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<header>
+  <nav aria-label="Project">
+    <a class="brand" href="../"><img src="../gem.svg" width="36" height="36" alt="">userfaultfd</a>
+    <a href="https://github.com/ydah/userfaultfd">GitHub <span aria-hidden="true">↗</span></a>
+  </nav>
+</header>
+<main class="manual">
+  <aside><details open><summary>On this page</summary>
+<a href="#quick-start">Quick Start</a>
+<a href="#handler-modes">Handler Modes</a>
+<a href="#safety-and-the-gvl">Safety and the GVL</a>
+<a href="#api-overview">API Overview</a>
+<a href="#compatibility">Compatibility</a>
+<a href="#examples">Examples</a>
+</details></aside>
+  <article>
+    <h1>Reference Guide</h1>
+    <p>Examples and options from the <a href="https://github.com/ydah/userfaultfd#readme">userfaultfd README on main</a>. Check the <a href="https://rubygems.org/gems/userfaultfd">published version</a> for release availability.</p>
+<h2 id="quick-start">Quick Start</h2>
+<p>The native zero-fill handler resolves faults without entering Ruby, so it is safe even when the main Ruby thread accesses the region:</p>
+<pre><code class="language-ruby">require &quot;userfaultfd&quot;
+
+region = UserfaultFD::Region.new(size: 64 * 1024 * 1024)
+uffd = UserfaultFD.new(features: [])
+uffd.register(region, mode: :missing)
+handler = uffd.start_handler(mode: :zero_fill)
+
+data = region.read(0, region.size)
+raise &quot;not zero&quot; unless data == &quot;\0&quot;.b * region.size
+
+handler.stop
+uffd.close
+region.unmap
+</code></pre>
+<h2 id="handler-modes">Handler Modes</h2>
+<table>
+<thead>
+<tr>
+<th>Mode</th>
+<th>Usage</th>
+<th>Fault resolution</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Ruby callback</td>
+<td>`start_handler {</td>
+<td>event</td>
+</tr>
+<tr>
+<td>Zero fill</td>
+<td><code>start_handler(mode: :zero_fill)</code></td>
+<td>Native <code>UFFDIO_ZEROPAGE</code></td>
+</tr>
+<tr>
+<td>Backing file</td>
+<td><code>start_handler(mode: :backing_file, io: file)</code></td>
+<td>Native page-aligned reads from a file</td>
+</tr>
+<tr>
+<td>Prefilled region</td>
+<td><code>start_handler(mode: :prefilled, source: region)</code></td>
+<td>Native copies from another <code>Region</code></td>
+</tr>
+</tbody>
+</table>
+<h3>Ruby Callback</h3>
+<p><code>Region#read</code> and <code>Region#write</code> release the GVL while accessing memory, allowing the Ruby handler to resolve the fault:</p>
+<pre><code class="language-ruby">page_size = UserfaultFD::Region.allocate.page_size
+region = UserfaultFD::Region.new(size: page_size)
+uffd = UserfaultFD.new(features: [])
+uffd.register(region, mode: :missing)
+handler = uffd.start_handler do |event|
+  event.copy(&quot;x&quot; * page_size) if event.is_a?(UserfaultFD::Fault)
+end
+
+region.read(0, page_size) #=&gt; &quot;x&quot; * page_size
+
+handler.stop
+uffd.close
+region.unmap
+</code></pre>
+<h3>Forked Faulting Process</h3>
+<p>When permitted, <code>UserfaultFD.new</code> enables <code>EVENT_FORK</code> by default. The parent handler can then resolve faults raised by a child process:</p>
+<pre><code class="language-ruby">page_size = UserfaultFD::Region.allocate.page_size
+region = UserfaultFD::Region.new(size: page_size)
+uffd = UserfaultFD.new
+raise &quot;EVENT_FORK needs CAP_SYS_PTRACE&quot; unless uffd.enabled_features.include?(:event_fork)
+
+uffd.register(region, mode: :missing)
+handler = uffd.start_handler do |event|
+  event.copy(&quot;child&quot;.ljust(page_size, &quot;\0&quot;)) if event.is_a?(UserfaultFD::Fault)
+end
+
+pid = fork { exit!(region.read(0, 5) == &quot;child&quot; ? 0 : 1) }
+Process.wait(pid)
+
+handler.stop
+uffd.close
+region.unmap
+</code></pre>
+<h2 id="safety-and-the-gvl">Safety and the GVL</h2>
+<p>Never access registered memory through a raw pointer while a Ruby callback is expected to resolve the fault. The faulting thread holds the GVL, so the callback cannot run and both threads deadlock.</p>
+<p>Use one of these supported arrangements:</p>
+<ul>
+<li>Access memory through <code>Region#read</code> or <code>Region#write</code>, which release the GVL.</li>
+<li>Fault in a forked child while the parent runs the callback. This requires <code>EVENT_FORK</code> and <code>CAP_SYS_PTRACE</code>.</li>
+<li>Use a native <code>:zero_fill</code>, <code>:backing_file</code>, or <code>:prefilled</code> handler.</li>
+</ul>
+<p>Never register Ruby's object heap. Registered memory must come from <code>UserfaultFD::Region</code> so Ruby's GC cannot fault while holding the GVL.</p>
+<p>See <a href="https://github.com/ydah/userfaultfd/blob/main/docs/gvl-and-page-faults.md">GVL and page faults</a> for the full deadlock sequence, implementation details, and permission model.</p>
+<h2 id="api-overview">API Overview</h2>
+<table>
+<thead>
+<tr>
+<th>API</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>UserfaultFD.supported?</code></td>
+<td>Check whether a descriptor can be opened</td>
+</tr>
+<tr>
+<td><code>UserfaultFD.features</code></td>
+<td>List capabilities reported by the running kernel</td>
+</tr>
+<tr>
+<td><code>UserfaultFD#enabled_features</code></td>
+<td>List features enabled on a descriptor</td>
+</tr>
+<tr>
+<td><code>UserfaultFD#register</code> / <code>#unregister</code></td>
+<td>Manage registered regions</td>
+</tr>
+<tr>
+<td><code>UserfaultFD#writeprotect</code></td>
+<td>Enable or clear write protection</td>
+</tr>
+<tr>
+<td><code>Fault#zero</code>, <code>#copy</code>, <code>#wake</code></td>
+<td>Resolve missing faults</td>
+</tr>
+<tr>
+<td><code>Fault#continue</code></td>
+<td>Resolve minor faults</td>
+</tr>
+<tr>
+<td><code>Fault#poison</code>, <code>#move</code></td>
+<td>Use optional kernel operations</td>
+</tr>
+<tr>
+<td><code>Region#madvise</code></td>
+<td>Drop or remove mapped pages</td>
+</tr>
+</tbody>
+</table>
+<p>Optional operations raise <code>UserfaultFD::UnsupportedError</code> when they are unavailable in the build headers or running kernel.</p>
+<h2 id="compatibility">Compatibility</h2>
+<p>The gem first tries <code>/dev/userfaultfd</code>, then falls back to the syscall. Requiring it succeeds on unsupported systems; <code>UserfaultFD.supported?</code> returns <code>false</code>, while opening a descriptor raises <code>UserfaultFD::UnsupportedError</code> or the relevant <code>Errno::*</code> error.</p>
+<table>
+<thead>
+<tr>
+<th>Environment</th>
+<th>Result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>macOS, BSD, Windows</td>
+<td>Loading succeeds; <code>supported?</code> is <code>false</code></td>
+</tr>
+<tr>
+<td>Linux before 4.11 or without <code>CONFIG_USERFAULTFD</code></td>
+<td>Unsupported</td>
+</tr>
+<tr>
+<td>Linux 4.11–5.10</td>
+<td>A permitted caller must explicitly pass <code>user_mode_only: false</code></td>
+</tr>
+<tr>
+<td>Docker with the default seccomp profile</td>
+<td>The syscall may be blocked; allow <code>userfaultfd</code> or expose <code>/dev/userfaultfd</code></td>
+</tr>
+<tr>
+<td>Docker Desktop / WSL2</td>
+<td>Support depends on the VM kernel, configuration, device, and seccomp policy</td>
+</tr>
+<tr>
+<td>Linux with <code>vm.unprivileged_userfaultfd=0</code></td>
+<td>User-mode-only faults work on supported kernels; fork events still require <code>CAP_SYS_PTRACE</code></td>
+</tr>
+<tr>
+<td>GitHub-hosted runners</td>
+<td>Unsupported or restricted capabilities are skipped by system tests</td>
+</tr>
+<tr>
+<td>Kernels before 6.6 / 6.8</td>
+<td><code>POISON</code> / <code>MOVE</code> are unavailable</td>
+</tr>
+</tbody>
+</table>
+<h2 id="examples">Examples</h2>
+<table>
+<thead>
+<tr>
+<th>Example</th>
+<th>Demonstrates</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="https://github.com/ydah/userfaultfd/blob/main/examples/lazy_mmap.rb"><code>lazy_mmap.rb</code></a></td>
+<td>Lazy file loading with a native backing-file handler</td>
+</tr>
+<tr>
+<td><a href="https://github.com/ydah/userfaultfd/blob/main/examples/dirty_tracking.rb"><code>dirty_tracking.rb</code></a></td>
+<td>Dirty-page tracking with write-protect faults</td>
+</tr>
+<tr>
+<td><a href="https://github.com/ydah/userfaultfd/blob/main/examples/post_copy_migration.rb"><code>post_copy_migration.rb</code></a></td>
+<td>Page transfer to a forked process over a socket</td>
+</tr>
+<tr>
+<td><a href="https://github.com/ydah/userfaultfd/blob/main/examples/oom_canary.rb"><code>oom_canary.rb</code></a></td>
+<td>Page failure injection with <code>UFFDIO_POISON</code></td>
+</tr>
+</tbody>
+</table>
+  </article>
+</main>
+<footer>
+  <a href="https://rubygems.org/gems/userfaultfd">RubyGems</a>
+  <a href="https://github.com/ydah/userfaultfd#readme">README</a>
+  <a href="https://github.com/ydah/userfaultfd/issues">Issues</a>
+</footer>
+</body>
+</html>
